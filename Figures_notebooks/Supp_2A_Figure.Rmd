@@ -113,19 +113,21 @@ rank_plot <- final_df %>%
     aes(group = GroupSize)
   ) +
   labs(
-    x = "Number of dataset-annotation combinations",
-    y = "Spearman rank correlation"
-  ) +
-  theme_classic()
+    x = "Number of datasets",
+    y = "Spearman Rank Correlation"
+  ) + 
+  theme_classic() +
+  theme(axis.text = element_text(size = 16), 
+        axis.title = element_text(size = 18))
 
 rank_plot
 
 ggsave(
   file.path(fig_dir, "Supp2A_rank_correlation_violin.pdf"),
   rank_plot,
-  width = 9,
-  height = 7
-)
+  width = 6,
+  height = 4
+) 
 ```
 
 ## Median correlation and variability across group sizes
@@ -174,19 +176,20 @@ p2 <- ggplot(summary_df, aes(x = GroupSize, y = IQR)) +
   ) +
   scale_x_continuous(breaks = pretty_breaks()) +
   labs(
-    title = "GAM fit of rank-correlation variability across group sizes",
-    x = "Group size",
-    y = "IQR of Spearman correlation"
+    x = "Number of datasets",
+    y = "IQR of Spearman Correlation"
   ) +
-  theme_classic()
+  theme_classic() +
+  theme(axis.text = element_text(size = 16),
+        axis.title = element_text(size = 18))
 
 p2
 
 ggsave(
   file.path(fig_dir, "Supp2A_gam_iqr_fit.pdf"),
   p2,
-  width = 9,
-  height = 7
+  width = 6,
+  height = 4
 )
 ```
 
