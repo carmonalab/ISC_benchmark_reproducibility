@@ -34,7 +34,7 @@ library(scales)
 ```
 
 ```{r exporting_dir}
-fig_dir <- "exported_figs/Supp_2A_Figure"
+fig_dir <- "~/OneDrive - Université de Genève/CSI/LabPapers/Intersample_Consistency/Figures/plots/Supplementary/"
 dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
 ```
 
@@ -43,8 +43,9 @@ dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
 The saturation analysis is generated in `ISC_benchmark_saturation` and saved under `results/isc_benchmark_saturation/`. The aggregated results file is used directly for both plotting and GAM fitting.
 
 ```{r load_results}
-results_file <- file.path("..", "results", "isc_benchmark_saturation", "ident_saturation_results.rds")
-input_file <- file.path("..", "results", "isc_benchmark_saturation", "ident_input_concatenated.rds")
+fdir <- "../ISC_benchmark_saturation/results"
+results_file <- file.path(fdir, "ident_saturation_results.rds")
+input_file <- file.path(fdir,"ident_input_concatenated.rds")
 
 if (!file.exists(results_file)) {
   stop(
@@ -84,7 +85,7 @@ summary_df
 # GAM model
 
 ```{r gam_model}
-gam_model <- mgcv::gam(IQR ~ s(GroupSize, bs = "cs", k = 10), data = summary_df)
+gam_model <- mgcv::gam(IQR ~ s(GroupSize, bs = "cs", k = 12), data = summary_df)
 
 pred_grid <- data.frame(GroupSize = seq(min(summary_df$GroupSize), 29, by = 1))
 pred_grid$PredictedIQR <- predict(gam_model, newdata = pred_grid)
