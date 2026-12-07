@@ -11,7 +11,7 @@ suppressPackageStartupMessages({
 
 required_cols <- c(
   "dissimilarity_method",
-  "consistency.metric",
+  "consistency_metric",
   "method_type",
   "assay",
   "dataset",
@@ -32,190 +32,229 @@ compute_ranking <- function(selected_dss, alldf, weight_vector) {
     pull(method_type)
 }
 
-load_merged_isc_input <- function(cfg) {
-  merged_file <- cfg$paths$merged_results_file
-  if (file.exists(merged_file)) {
-    readRDS(merged_file)
-  } else {
-    NULL
-  }
+# ----------------------------------------------------------------------------
+# Input: score ISC_benchmark *_metrics.rds files (mirrors 3_Figure.Rmd)
+# ----------------------------------------------------------------------------
+
+minmax_scale <- function(x) {
+  x <- as.numeric(x)
+  if (all(is.na(x))) return(x)
+  rng <- range(x, na.rm = TRUE)
+  if (diff(rng) == 0) return(rep(0.5, length(x)))
+  (x - rng[1]) / diff(rng)
 }
 
-collect_metrics_from_dir <- function(metrics_dir) {
-  if (!dir.exists(metrics_dir)) {
-    stop("Fallback metrics directory does not exist: ", metrics_dir)
-  }
-
-  files <- list.files(
-    metrics_dir,
-    pattern = "_metrics\\.rds$",
-    recursive = TRUE,
-    full.names = TRUE
-  )
-
-  if (length(files) == 0) {
-    stop("No *_metrics.rds files found under fallback directory: ", metrics_dir)
-  }
-
-  message(sprintf("Found %d metrics files for concatenation", length(files)))
-
-  out <- lapply(files, function(f) {
-    df <- readRDS(f)
-    if (!is.data.frame(df)) {
-      return(NULL)
-    }
-    df$source_file <- f
-    df
-  })
-
-  out <- out[!vapply(out, is.null, logical(1))]
-  if (length(out) == 0) {
-    stop("No readable data frames in *_metrics.rds files")
-  }
-
-  data.table::rbindlist(out, fill = TRUE)
-}
-
-normalize_saturation_input <- function(df, cfg) {
-  if (!is.data.frame(df)) {
-    stop("Saturation input must be a data frame")
-  }
-
-  rename_map <- c(
-    "dissimilarity.method" = "dissimilarity_method",
-    "consistency_metric" = "consistency.metric",
-    "dataset_id" = "dataset"
-  )
-
-  for (old_name in names(rename_map)) {
-    new_name <- rename_map[[old_name]]
-    if (old_name %in% names(df) && !(new_name %in% names(df))) {
-      names(df)[names(df) == old_name] <- new_name
-    }
-  }
-
-  if (!("score" %in% names(df)) && ("degradation_score" %in% names(df))) {
-    df$score <- df$degradation_score
-  }
-
-  if (!("assay" %in% names(df)) && ("task" %in% names(df))) {
-    df$assay <- unname(cfg$assay_map[as.character(df$task)])
-  }
-
-  if (!("method_type" %in% names(df)) &&
-      all(c("consistency.metric", "dissimilarity_method") %in% names(df))) {
-    df$method_type <- paste(df$consistency.metric, "|", df$dissimilarity_method)
-  }
-
-  missing_cols <- setdiff(required_cols, names(df))
-  if (length(missing_cols) > 0) {
-    stop(
-      "Input data is missing required columns for saturation: ",
-      paste(missing_cols, collapse = ", ")
-    )
-  }
-
-  df <- df %>%
+standardize_methods <- function(df) {
+  df %>%
     mutate(
-      score = as.numeric(score),
-      dataset = as.character(dataset),
-      ident = as.character(ident),
-      assay = as.character(assay),
-      method_type = as.character(method_type),
-      dissimilarity_method = as.character(dissimilarity_method),
-      consistency.metric = as.character(consistency.metric)
-    ) %>%
-    filter(!is.na(score), !is.na(dataset), !is.na(ident), !is.na(assay)) %>%
-    select(all_of(required_cols))
-
-  if (nrow(df) == 0) {
-    stop("No valid rows remain after normalization")
-  }
-
-  df
+      consistency_metric = gsub("Orbital_medoid", "Nearest_medoid", consistency_metric),
+      consistency_metric = gsub("ward_PropMatch", "Clustering_agreement", consistency_metric),
+      dissimilarity_method = ifelse(
+        is.na(dissimilarity_method) | dissimilarity_method == "external",
+        "none",
+        dissimilarity_method
+      ),
+      method_type = paste(consistency_metric, dissimilarity_method, sep = " | ")
+    )
 }
 
-prepare_saturation_input <- function(merged_input, cfg) {
-  if (is.data.frame(merged_input)) {
-    candidate <- merged_input
-  } else if (is.list(merged_input) && length(merged_input) > 0 && all(vapply(merged_input, is.data.frame, logical(1)))) {
-    candidate <- data.table::rbindlist(merged_input, fill = TRUE)
-  } else {
-    candidate <- NULL
+list_metrics_files <- function(cfg) {
+  results_dir <- cfg$paths$isc_results_dir
+  if (!dir.exists(results_dir)) {
+    stop("ISC_benchmark results directory does not exist: ", results_dir)
   }
-
-  if (is.null(candidate)) {
-    candidate <- collect_metrics_from_dir(cfg$paths$fallback_metrics_dir)
+  files <- list.files(results_dir, pattern = "metrics[.]rds$", recursive = TRUE, full.names = TRUE)
+  if (length(files) == 0) {
+    stop("No *_metrics.rds files found under: ", results_dir)
   }
-
-  normalize_saturation_input(candidate, cfg)
+  files
 }
 
-as_bit <- function(indices, n_total) {
-  bit <- logical(n_total)
-  bit[indices] <- TRUE
-  bit
-}
+# Task directories are named <task>_<ident>, e.g. results_dev/<dataset>/Nct_annotation/
+task_dir_name <- function(f) basename(dirname(f))
 
-find_disjoint_pairs <- function(combs_k, dss, n_total, n_pairs, chunk_size, max_iter, bp_param) {
-  n_combs <- length(combs_k)
-  if (n_combs < 2) {
-    return(list())
+# Per-dataset perturbation tasks (missclassify, SplitCelltype, Nct, ...)
+score_dataset_task_file <- function(fi, cfg) {
+  df0 <- readRDS(fi)
+  if (is.null(df0) || nrow(df0) == 0 || length(unique(df0$rate)) < 2) {
+    return(NULL)
   }
 
-  if (n_combs > 500) {
-    bitsets <- bplapply(combs_k, as_bit, n_total = n_total, BPPARAM = bp_param)
-  } else {
-    bitsets <- lapply(combs_k, as_bit, n_total = n_total)
+  task_dir <- task_dir_name(fi)
+  dataset <- sub("_\\d+_\\d+$", "", basename(dirname(dirname(fi))))
+
+  df0$celltype <- scTypeEval:::purge_label(df0$celltype)
+  df0$perturbed_ctype <- scTypeEval:::purge_label(df0$perturbed_ctype)
+
+  assay_type <- dplyr::case_when(
+    grepl("MissclassifySamples", task_dir) ~ "Sample-degradation",
+    grepl("NSamples", task_dir, ignore.case = TRUE) ~ "Number-samples",
+    grepl("NCell", task_dir, ignore.case = TRUE) ~ "Number-cells",
+    grepl("Nct", task_dir, ignore.case = TRUE) ~ "Complexity",
+    grepl("complexi", task_dir, ignore.case = TRUE) ~ "Granularity",
+    grepl("SplitCelltype", task_dir, ignore.case = TRUE) ~ "Overpartitioning",
+    TRUE ~ "Unknown"
+  )
+  if (assay_type == "Unknown") {
+    return(NULL)
   }
 
-  valid_pairs <- list()
-  vlength <- 0
-  iter <- 0
-  remaining_idx <- seq_len(n_combs)
+  if (assay_type %in% c("Number-cells", "Overpartitioning") && isTRUE(cfg$scoring$only_cell)) {
+    cell_type <- unique(df0$perturbed_ctype[!is.na(df0$perturbed_ctype)])
+    df0 <- df0 %>% filter(celltype %in% cell_type)
+  }
+  if (nrow(df0) < 1) {
+    return(NULL)
+  }
 
-  while (vlength < n_pairs && length(remaining_idx) > 1 && iter < max_iter) {
-    iter <- iter + 1
+  ident <- unique(df0$original_ident)[1]
 
-    chunk_idx <- sample(remaining_idx, size = min(chunk_size, length(remaining_idx)))
-    remaining_idx <- setdiff(remaining_idx, chunk_idx)
-
-    sampled_combs <- combs_k[chunk_idx]
-    sampled_bits <- bitsets[chunk_idx]
-    n_sampled <- length(sampled_combs)
-
-    if (n_sampled < 2) {
-      next
+  if (grepl("sample", assay_type, ignore.case = TRUE)) {
+    max_nsamples <- max(unique(as.numeric(df0$rate))) + 1
+    df0$rate[df0$rate == 1] <- max_nsamples
+    unique_rates <- sort(unique(as.numeric(df0$rate)), decreasing = TRUE)
+    target_values <- c(1, 0.9, 0.7, 0.5)[seq_along(unique_rates)]
+    df0$rate <- target_values[match(df0$rate, unique_rates)]
+  } else if (!assay_type %in% c("Number-cells", "Overpartitioning")) {
+    df0$rate <- if (assay_type == "Complexity") {
+      stringr::str_count(as.character(df0$rate), "-") + 1
+    } else {
+      as.numeric(df0$rate)
     }
+    df0$rate <- minmax_scale(df0$rate)
+  }
 
-    valid_chunk <- bplapply(seq_len(n_sampled - 1), function(i) {
-      bit_i <- sampled_bits[[i]]
-      overlaps <- vapply((i + 1):n_sampled, function(j) any(bit_i & sampled_bits[[j]]), logical(1))
-      disjoint_js <- which(!overlaps) + i
-      if (length(disjoint_js) == 0) {
+  summ_type <- dplyr::case_when(
+    assay_type == "Sample-degradation" ~ "Monotonic",
+    assay_type == "Overpartitioning" ~ "drop",
+    TRUE ~ "Constant"
+  )
+  group <- if (assay_type == "Granularity") "ident" else cfg$scoring$group
+
+  df1 <- wr_assay_plot(df0, type = summ_type, return_df = TRUE, group = group, verbose = FALSE)
+  if (!"celltype" %in% names(df1)) {
+    df1$celltype <- NA_character_
+  }
+  df1$assay <- ifelse(assay_type == "Sample-degradation", "Signal-degradation", assay_type)
+  df1$dataset <- dataset
+  df1$ident <- ident
+  df1
+}
+
+# Cross-dataset tasks (batch_effects, biological_perturbations): single vs merged
+score_cross_dataset_files <- function(files, cfg) {
+  mult <- BiocParallel::bplapply(
+    files,
+    BPPARAM = BiocParallel::MulticoreParam(workers = cfg$scoring$n_workers, progressbar = FALSE),
+    function(fi) {
+      df <- readRDS(fi)
+      if (is.null(df) || nrow(df) == 0) {
         return(NULL)
       }
-      lapply(disjoint_js, function(j) list(A = dss[sampled_combs[[i]]], B = dss[sampled_combs[[j]]]))
-    }, BPPARAM = bp_param)
-
-    valid_chunk <- unlist(valid_chunk, recursive = FALSE)
-
-    if (length(valid_chunk) > 0) {
-      valid_pairs <- c(valid_pairs, valid_chunk)
-      vlength <- length(valid_pairs)
+      df$dataset <- unique(df$dataset[!is.na(df$dataset)])[1]
+      df
     }
-
-    if (length(valid_chunk) < 500) {
-      chunk_size <- chunk_size * 2
-    }
-
-    if (vlength >= n_pairs) {
-      valid_pairs <- valid_pairs[seq_len(n_pairs)]
-      break
-    }
+  )
+  mult <- data.table::rbindlist(mult[!vapply(mult, is.null, logical(1))], use.names = TRUE, fill = TRUE)
+  if (nrow(mult) == 0) {
+    return(NULL)
   }
 
-  valid_pairs
+  mult %>%
+    mutate(celltype = scTypeEval:::purge_label(celltype)) %>%
+    group_by(task, dissimilarity_method, consistency_metric, celltype, dataset, pair_id, ident) %>%
+    summarise(
+      multi_measure = if (any(source == "merged")) measure[source == "merged"][1] else NA_real_,
+      single_mean = if (any(source == "single")) mean(measure[source == "single"], na.rm = TRUE) else NA_real_,
+      .groups = "drop"
+    ) %>%
+    filter(!is.na(multi_measure), !is.na(single_mean)) %>%
+    mutate(
+      score_celltype = 1 - pmax(single_mean - multi_measure, 0),
+      assay = task
+    )
+}
+
+build_saturation_input <- function(cfg) {
+  files <- list_metrics_files(cfg)
+  rel <- substring(files, nchar(cfg$paths$isc_results_dir) + 1)
+  is_cross <- grepl("batch_effect|biological_perturbation", rel)
+  # The original signal-degradation task (missclassify) is superseded by MissclassifySamples
+  is_original_degradation <- grepl("missclassif", rel)
+
+  dataset_files <- files[!is_cross & !is_original_degradation]
+  cross_files <- files[is_cross]
+
+  message(sprintf("Scoring %d per-dataset and %d cross-dataset metrics files",
+                  length(dataset_files), length(cross_files)))
+
+  scored <- BiocParallel::bplapply(
+    dataset_files,
+    BPPARAM = BiocParallel::MulticoreParam(workers = cfg$scoring$n_workers, progressbar = FALSE),
+    score_dataset_task_file,
+    cfg = cfg
+  )
+  scored <- scored[!vapply(scored, is.null, logical(1))]
+  tasks_data <- data.table::rbindlist(scored, use.names = TRUE, fill = TRUE)
+  cross_data <- score_cross_dataset_files(cross_files, cfg)
+
+  all_tasks <- data.table::rbindlist(list(tasks_data, cross_data), use.names = TRUE, fill = TRUE)
+  if (nrow(all_tasks) == 0) {
+    stop("No scored rows could be built from ", cfg$paths$isc_results_dir)
+  }
+
+  all_tasks %>%
+    standardize_methods() %>%
+    group_by(dissimilarity_method, consistency_metric, method_type, assay, dataset, ident) %>%
+    summarise(score = mean(score_celltype, na.rm = TRUE), .groups = "drop") %>%
+    filter(!is.na(score), !is.na(dataset), !is.na(ident), !is.na(assay)) %>%
+    mutate(across(c(dataset, ident, assay, method_type), as.character)) %>%
+    select(all_of(required_cols))
+}
+
+saturation_input_file <- function(cfg) {
+  file.path(cfg$paths$output_dir, sprintf("%s_input_concatenated.rds", cfg$analysis$type))
+}
+
+# Reuse the scored input written by the prepare step unless a rebuild is requested
+load_saturation_input <- function(cfg) {
+  input_file <- saturation_input_file(cfg)
+  if (file.exists(input_file) && !isTRUE(cfg$analysis$rebuild_input)) {
+    message("Using cached saturation input: ", input_file)
+    return(readRDS(input_file))
+  }
+  input <- build_saturation_input(cfg)
+  dir.create(dirname(input_file), recursive = TRUE, showWarnings = FALSE)
+  saveRDS(input, input_file)
+  input
+}
+
+# Draw random pairs of disjoint dataset groups of size `group_size`. Enumerating all
+# combinations is infeasible with ~60 datasets, so groups are sampled directly; the
+# loop stops once `n_pairs` unique pairs are found or sampling stops yielding new ones.
+sample_disjoint_pairs <- function(dss, group_size, n_pairs, exclude_ids = character(0)) {
+  seen <- new.env(hash = TRUE)
+  for (id in exclude_ids) assign(id, TRUE, envir = seen)
+
+  pairs <- list()
+  stale <- 0L
+  max_stale <- 10000L
+
+  while (length(pairs) < n_pairs && stale < max_stale) {
+    picked <- dss[sample.int(length(dss), 2L * group_size)]
+    pair <- list(A = picked[seq_len(group_size)], B = picked[group_size + seq_len(group_size)])
+    id <- comparison_id_from_pair(pair)
+
+    if (exists(id, envir = seen, inherits = FALSE)) {
+      stale <- stale + 1L
+      next
+    }
+    assign(id, TRUE, envir = seen)
+    pairs[[length(pairs) + 1L]] <- pair
+    stale <- 0L
+  }
+
+  pairs
 }
 
 comparison_id_from_pair <- function(pair) {
@@ -281,22 +320,17 @@ run_saturation_group_size <- function(group_size, alldf, cfg) {
     return(cached_results)
   }
 
-  combs_k <- combn(seq_len(n_total), m = group_size, simplify = FALSE)
   bp_param <- BiocParallel::MulticoreParam(
     workers = cfg$analysis$n_cores,
     progressbar = FALSE
   )
 
-  valid_pairs <- find_disjoint_pairs(
-    combs_k = combs_k,
+  existing_ids <- if (nrow(cached_results) > 0) cached_results$ComparisonID else character(0)
+  valid_pairs <- sample_disjoint_pairs(
     dss = dss,
-    n_total = n_total,
-    # Request enough pairs to go beyond the already-cached prefix,
-    # otherwise deterministic sampling can repeatedly return only cached pairs.
-    n_pairs = n_cached + max(n_needed * 3L, n_needed + 100L),
-    chunk_size = cfg$analysis$chunk_size,
-    max_iter = cfg$analysis$max_iter,
-    bp_param = bp_param
+    group_size = group_size,
+    n_pairs = n_needed,
+    exclude_ids = existing_ids
   )
 
   if (length(valid_pairs) == 0) {
@@ -304,17 +338,6 @@ run_saturation_group_size <- function(group_size, alldf, cfg) {
       return(cached_results)
     }
     return(data.frame(GroupSize = group_size, Correlation = NA_real_))
-  }
-
-  existing_ids <- if (nrow(cached_results) > 0) cached_results$ComparisonID else character(0)
-  valid_pairs <- valid_pairs[!vapply(valid_pairs, function(p) comparison_id_from_pair(p) %in% existing_ids, logical(1))]
-
-  if (length(valid_pairs) == 0) {
-    return(cached_results)
-  }
-
-  if (length(valid_pairs) > n_needed) {
-    valid_pairs <- valid_pairs[seq_len(n_needed)]
   }
 
   weight_vector <- unlist(cfg$weights)

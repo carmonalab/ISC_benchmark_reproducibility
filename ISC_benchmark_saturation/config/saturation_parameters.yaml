@@ -1,36 +1,34 @@
 seed: 22
 
+# Paths are relative to the project root (same convention as ISC_benchmark)
 paths:
-  merged_results_file: "../results/isc_benchmark/all_results_merged.rds"
-  fallback_metrics_dir: "../results/isc_benchmark"
-  output_dir: "../results/isc_benchmark_saturation"
-  cache_dir: "../results/isc_benchmark_saturation/cache_groups"
+  # Root of ISC_benchmark outputs (must match paths.results_root in
+  # ISC_benchmark/config/isc_benchmark_parameters.yaml)
+  isc_results_dir: "ISC_benchmark/results_dev"
+  output_dir: "ISC_benchmark_saturation/results"
+  cache_dir: "ISC_benchmark_saturation/results/cache_groups"
+
+# Scoring of ISC_benchmark *_metrics.rds files (mirrors Figures_notebooks/3_Figure.Rmd)
+scoring:
+  group: "celltype"   # "celltype" or "ident"
+  only_cell: true     # NCell / SplitCelltype: keep only the perturbed cell type
+  n_workers: 8
 
 analysis:
   type: "ident"
   n_pairs: 5000
-  chunk_size: 100
-  max_iter: 200
   n_cores: 8
   incremental: true
+  rebuild_input: false   # true: recompute the scored input instead of reusing the cached one
   group_sizes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
 
+# Names must match the `assay` labels produced by build_saturation_input()
 weights:
-  Missclassification: 0.2
-  Similar-celltype: 0.2
-  Number-samples: 0.1
-  Complexity: 0.1
-  Number-cells: 0.1
-  Batch-Effect: 0.1
-  Perturbation-Effect: 0.1
+  Signal-degradation: 0.2
+  Overpartitioning: 0.2
   Granularity: 0.1
-
-assay_map:
-  missclassify: "Missclassification"
-  SplitCelltype: "Similar-celltype"
-  Nsamples: "Number-samples"
-  cellular_complexity: "Complexity"
-  NCell: "Number-cells"
-  batch_effects: "Batch-Effect"
-  biological_perturbations: "Perturbation-Effect"
-  Nct: "Granularity"
+  Complexity: 0.1
+  Number-samples: 0.1
+  Number-cells: 0.1
+  batch_effects: 0.1
+  biological_perturbations: 0.1

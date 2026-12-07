@@ -1,16 +1,22 @@
 #!/bin/bash
 set -euo pipefail
 
+# Run the whole saturation analysis sequentially on the current machine.
+# Requires Rscript on PATH (load the R module first on the cluster).
+
 cd "$(dirname "$0")/.."
 
-GROUP_SIZES=$(Rscript -e 'cfg <- yaml::read_yaml("config/saturation_parameters.yaml"); cat(paste(cfg$analysis$group_sizes, collapse=" "))')
+echo "[LOCAL] Scoring ISC_benchmark results"
+Rscript --vanilla scripts/prepare_input.R
 
-for k in $GROUP_SIZES; do
-  echo "[LOCAL] Running group size $k"
-  Rscript scripts/run_group_size.R "$k"
+N_GROUPS=$(awk '/^[[:space:]]*group_sizes:/ { gsub(/.*\[|\].*/, ""); print split($0, a, ",") }' config/saturation_parameters.yaml)
+
+for idx in $(seq 1 "$N_GROUPS"); do
+  echo "[LOCAL] Running group size index $idx/$N_GROUPS"
+  SLURM_ARRAY_TASK_ID="$idx" Rscript --vanilla scripts/run_group_size.R
 done
 
 echo "[LOCAL] Aggregating cached results"
-Rscript scripts/aggregate_cached_results.R
+Rscript --vanilla scripts/aggregate_cached_results.R
 
 echo "[LOCAL] Done"

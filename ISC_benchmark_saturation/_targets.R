@@ -4,13 +4,15 @@ library(targets)
 library(tibble)
 library(data.table)
 
-# Source shared utilities (defines proj_path)
+# Source shared utilities (defines proj_path); run from ISC_benchmark_saturation/
 source("../R/shared_helpers.R")
+source(proj_path("ISC_benchmark/R/assays_utils.R"))
+source(proj_path("ISC_benchmark/R/Metrics_benchmarking.R"))
 source(proj_path("ISC_benchmark_saturation/R/00_utils.R"))
 source(proj_path("ISC_benchmark_saturation/R/saturation_helpers.R"))
 
 tar_option_set(
-  packages = c("yaml", "dplyr", "tibble", "tidyr", "purrr", "stringr", "data.table", "BiocParallel")
+  packages = c("yaml", "dplyr", "tibble", "tidyr", "purrr", "stringr", "data.table", "BiocParallel", "scTypeEval")
 )
 
 list(
@@ -21,13 +23,8 @@ list(
   ),
 
   tar_target(
-    merged_input,
-    load_merged_isc_input(cfg)
-  ),
-
-  tar_target(
     saturation_input,
-    prepare_saturation_input(merged_input, cfg)
+    load_saturation_input(cfg)
   ),
 
   tar_target(
